@@ -1,6 +1,7 @@
 """Exercise real bridge dispatch against a simulated, delayed Live main thread."""
 
 import json
+import re
 import sys
 import threading
 import time
@@ -1997,3 +1998,135 @@ def test_rack_chain_devices_on_master_and_return(bridge, bridge_connection, monk
         device_tools.get_rack_info(
             track_index=0, device_index=0, kind="drum_pads", track_type="master"
         )
+
+
+@pytest.fixture
+def three_level_rack(bridge):
+    """Track device 0: Outer > chain 1 > Middle (device 1) > chain 0 > Inner (device 0) > Synth."""
+
+    class Param:
+        def __init__(self, name, value):
+            self.name, self.value = name, value
+            self.min, self.max = 0.0, 1.0
+            self.is_quantized, self.is_enabled, self.automation_state = False, True, 0
+
+        def str_for_value(self, value):
+            return f"{value * 100:.0f} %"
+
+    def device(name):
+        return SimpleNamespace(name=name, parameters=[Param("Cutoff", 0.1), Param("Res", 0.2)])
+
+    def rack(name, *chains):
+        return SimpleNamespace(
+            name=name,
+            can_have_chains=True,
+            parameters=[Param("Macro 1", 0.0)],
+            chains=[
+                SimpleNamespace(name=f"{name} {i}", devices=list(c)) for i, c in enumerate(chains)
+            ],
+        )
+
+    synth, decoy = device("Synth"), device("Decoy")
+    inner = rack("Inner", [synth])
+    outer = rack("Outer", [decoy], [device("EQ"), rack("Middle", [inner])])
+    bridge._song.tracks = [SimpleNamespace(devices=[outer])]
+    return SimpleNamespace(synth=synth, decoy=decoy, inner=inner)
+
+
+def test_chain_path_reads_and_writes_devices_in_racks_of_any_depth(
+    three_level_rack, bridge_connection, monkeypatch
+):
+    from ableton_live_mcp.tools import devices as device_tools
+
+    monkeypatch.setattr(device_tools, "get_ableton_connection", lambda: bridge_connection)
+
+    # A caller can walk down using only what each listing returns.
+    top = device_tools.get_rack_info(0, 0)
+    assert [d.get("is_rack", False) for d in top["chains"][1]["devices"]] == [False, True]
+    middle = device_tools.get_rack_info(0, 0, chain_path=[1, 1])
+    assert middle["rack"] == "Middle" and middle["chain_path"] == [1, 1]
+    assert middle["chains"][0]["devices"] == [{"index": 0, "name": "Inner", "is_rack": True}]
+    inner = device_tools.get_rack_info(0, 0, chain_path=[1, 1, 0, 0])
+    assert inner["chains"][0]["devices"] == [{"index": 0, "name": "Synth"}]
+
+    path = [1, 1, 0, 0, 0, 0]
+    read = device_tools.get_device_parameters(0, 0, chain_path=path, query="cut")
+    assert read["device"] == "Synth" and read["chain_path"] == path
+    assert [p["name"] for p in read["parameters"]] == ["Cutoff"]
+
+    done = device_tools.set_device_parameter(0, 0, "Cutoff", "50 %", chain_path=path)
+    assert done["device"] == "Synth"
+    assert three_level_rack.synth.parameters[0].value == pytest.approx(0.5, abs=0.01)
+    device_tools.set_device_parameter(0, 0, values={"Cutoff": 0.7, "Res": 0.8}, chain_path=path)
+    assert [p.value for p in three_level_rack.synth.parameters] == [0.7, 0.8]
+    assert [p.value for p in three_level_rack.decoy.parameters] == [0.1, 0.2]
+
+    # A path may stop at a nested rack, to reach its macros.
+    device_tools.set_device_parameter(0, 0, "Macro 1", 0.4, chain_path=[1, 1, 0, 0])
+    assert three_level_rack.inner.parameters[0].value == 0.4
+
+
+def test_two_index_chain_path_equals_chain_index_pair(three_level_rack, bridge_connection):
+    target = {"track_index": 0, "device_index": 0}
+    by_path = bridge_connection.send_command(
+        "get_device_parameters", {**target, "chain_path": [0, 0]}
+    )
+    by_pair = bridge_connection.send_command(
+        "get_device_parameters", {**target, "chain_index": 0, "chain_device_index": 0}
+    )
+    assert by_path["device"] == by_pair["device"] == "Decoy"
+    assert by_path["parameters"] == by_pair["parameters"]
+
+
+@pytest.mark.parametrize(
+    "address, message",
+    [
+        ({"chain_path": [1, 1, 0, 0, 0, 4]}, r"Chain device index out of range.*0, 4\]"),
+        ({"chain_path": [1, 1, 3, 0]}, r"Chain index out of range.*3, 0\]"),
+        ({"chain_path": [1, 0, 0, 0]}, "'EQ' is not a rack"),
+        ({"chain_path": [1]}, "alternate"),
+        ({"chain_path": []}, "alternate"),
+        ({"chain_path": [0, -1]}, "alternate"),
+        ({"chain_path": [0, True]}, "alternate"),
+        ({"chain_path": "00"}, "alternate"),
+        ({"chain_path": [0, 0], "chain_index": 0, "chain_device_index": 0}, "not both"),
+        ({"chain_index": 0}, "Pass both"),
+        ({}, "Provide chain_index"),
+    ],
+)
+@pytest.mark.parametrize("batched", [False, True])
+def test_invalid_chain_address_changes_nothing(bridge, three_level_rack, address, message, batched):
+    params = {"track_index": 0, "device_index": 0, "parameter": "Cutoff", "value": 0.9, **address}
+    command = {"type": "set_chain_device_parameter", "params": params}
+    if batched:
+        command = {"type": "batch", "params": {"commands": [command]}}
+    reply = bridge.dispatch(command)
+    assert reply["status"] == "error" and re.search(message, reply["message"])
+    if not batched:
+        assert reply["details"]["may_have_applied"] is False
+    for device in (three_level_rack.synth, three_level_rack.decoy):
+        assert device.parameters[0].value == 0.1
+
+
+def test_chain_path_requires_a_bridge_that_supports_it(monkeypatch):
+    """An older bridge ignores unknown keys and would edit the rack itself."""
+    from ableton_live_mcp.connection import AbletonCommandError
+    from ableton_live_mcp.tools import devices as device_tools
+
+    sent = []
+
+    def require_capability(capability):
+        raise AbletonCommandError(capability, {})
+
+    old = SimpleNamespace(
+        require_capability=require_capability, send_command=lambda *a: sent.append(a)
+    )
+    monkeypatch.setattr(device_tools, "get_ableton_connection", lambda: old)
+    for call in (
+        lambda: device_tools.get_device_parameters(0, 0, chain_path=[0, 0]),
+        lambda: device_tools.set_device_parameter(0, 0, "Cutoff", 0.5, chain_path=[0, 0]),
+        lambda: device_tools.get_rack_info(0, 0, chain_path=[0, 0]),
+    ):
+        with pytest.raises(AbletonCommandError, match="nested_chain_paths"):
+            call()
+    assert sent == []

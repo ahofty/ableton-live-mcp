@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- **Devices in racks nested at any depth.** `get_device_parameters`, `set_device_parameter`
+  and `get_rack_info` accept `chain_path=[chain, device, chain, device, ...]` as an
+  alternative to `chain_index` + `chain_device_index`, which reach one level. `get_rack_info`
+  marks nested racks with `is_rack`. New handshake capability `nested_chain_paths`.
+
 ### Fixed
 
 - **Devices inside a rack on the Master or a return are now reachable.**

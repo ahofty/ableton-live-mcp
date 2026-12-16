@@ -77,7 +77,8 @@ Key capabilities & typical workflow:
      for targeted raw note edits and set_clip_settings for clip metadata/loop/warp.
   5. Inspect parameters with get_device_parameters(..., query="freq") (supports
      track/return/master and nested rack chains via chain_index + chain_device_index
-     from get_rack_info) and set them with set_device_parameter (single parameter
+     from get_rack_info, or chain_path=[chain, device, chain, device, ...] for racks
+     nested in racks) and set them with set_device_parameter (single parameter
      or batch `values={...}` patch, using display units like "250 Hz", "-3 dB" or
      native values); use write_automation / read_automation for clip envelopes.
   6. Control transport with transport(action='play'|'stop'|'seek'|...) and global

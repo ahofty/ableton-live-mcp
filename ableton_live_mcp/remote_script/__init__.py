@@ -1022,7 +1022,7 @@ class AbletonMCP(ControlSurface):
         "set_track_monitoring": lambda s, p: s._set_track_monitoring(s._req(p, "track_index"), s._req(p, "state")),
         "clip_op": lambda s, p: s._clip_op(s._req(p, "track_index"), s._req(p, "clip_index"), s._req(p, "op"), p.get("params")),
         "set_clip_signature": lambda s, p: s._set_clip_signature(s._req(p, "track_index"), s._req(p, "clip_index"), s._req(p, "numerator"), s._req(p, "denominator")),
-        "set_chain_device_parameter": lambda s, p: s._set_chain_device_parameter(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "chain_index"), s._req(p, "chain_device_index"), s._req(p, "parameter"), s._req(p, "value"), track_type=p.get("track_type", "track")),
+        "set_chain_device_parameter": lambda s, p: s._set_chain_device_parameter(s._req(p, "track_index"), s._req(p, "device_index"), p.get("chain_index"), p.get("chain_device_index"), s._req(p, "parameter"), s._req(p, "value"), track_type=p.get("track_type", "track"), chain_path=p.get("chain_path")),
         "set_drum_pad": lambda s, p: s._set_drum_pad(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "note"), {k: p[k] for k in ("mute", "solo", "name") if k in p}),
         "rack_variation": lambda s, p: s._rack_variation(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "action"), p.get("index")),
         "set_crossfader": lambda s, p: s._set_crossfader(s._req(p, "value")),
@@ -1065,6 +1065,7 @@ class AbletonMCP(ControlSurface):
             query=p.get("query"),
             chain_index=p.get("chain_index"),
             chain_device_index=p.get("chain_device_index"),
+            chain_path=p.get("chain_path"),
         ),
         "get_return_device_parameters": lambda s, p: s._get_device_parameters(s._req(p, "return_index"), s._req(p, "device_index"), track_type="return", query=p.get("query")),
         "get_master_device_parameters": lambda s, p: s._get_device_parameters(0, s._req(p, "device_index"), track_type="master", query=p.get("query")),
@@ -1076,7 +1077,7 @@ class AbletonMCP(ControlSurface):
         "get_locators": lambda s, p: s._get_locators(),
         "get_track_routing": lambda s, p: s._get_track_routing(s._req(p, "track_index")),
         "get_clip_info": lambda s, p: s._get_clip_info(s._req(p, "track_index"), s._req(p, "clip_index")),
-        "get_rack_chains": lambda s, p: s._get_rack_chains(s._req(p, "track_index"), s._req(p, "device_index"), p.get("track_type", "track")),
+        "get_rack_chains": lambda s, p: s._get_rack_chains(s._req(p, "track_index"), s._req(p, "device_index"), p.get("track_type", "track"), p.get("chain_path")),
         "get_drum_pads": lambda s, p: s._get_drum_pads(s._req(p, "track_index"), s._req(p, "device_index")),
         "get_session_snapshot": lambda s, p: s._get_session_snapshot(),
         "get_group_info": lambda s, p: s._get_group_info(s._req(p, "track_index")),
@@ -1325,7 +1326,7 @@ class AbletonMCP(ControlSurface):
             "capabilities": ["batch_preflight", "confirmed_transport", "confirmed_locator",
                              "automation_v2", "automation_readback", "chain_display_values", "operation_receipts", "stable_track_guards", "bulk_session_notes",
                              "bounded_batch_undo", "recording_sample_bounds", "write_midi_clip",
-                             "chain_device_parameters", "unified_device_targets", "unified_chain_targets"],
+                             "chain_device_parameters", "unified_device_targets", "unified_chain_targets", "nested_chain_paths"],
         }
         sample_track = self._song.tracks[0] if self._song.tracks else getattr(self._song, "master_track", None)
         if callable(getattr(sample_track, "insert_device", None)):
@@ -1970,15 +1971,9 @@ class AbletonMCP(ControlSurface):
     _DISPLAY_BOUNDS_LIMIT = 128
 
     def _get_device_parameters(self, track_index, device_index, track_type="track", query=None,
-                               chain_index=None, chain_device_index=None):
-        if (chain_index is None) != (chain_device_index is None):
-            raise ValueError("Pass both chain_index and chain_device_index to inspect a chain device")
-        if chain_index is not None:
-            device = self._get_chain_device(
-                track_index, device_index, chain_index, chain_device_index, track_type
-            )
-        else:
-            device = self._get_device(track_index, device_index, track_type)
+                               chain_index=None, chain_device_index=None, chain_path=None):
+        path = self._chain_address(chain_index, chain_device_index, chain_path)
+        device = self._get_device_at_path(track_index, device_index, path, track_type)
         needle = query.strip().lower() if isinstance(query, str) and query.strip() else None
         all_params = list(device.parameters)
         matched = [
@@ -2057,6 +2052,8 @@ class AbletonMCP(ControlSurface):
         if chain_index is not None:
             result["chain_index"] = chain_index
             result["chain_device_index"] = chain_device_index
+        elif path:
+            result["chain_path"] = path
         if needle:
             result["query"] = query
         return result
@@ -2734,7 +2731,7 @@ class AbletonMCP(ControlSurface):
         strings = {"name", "item_uri", "path", "field", "display_name", "scale_name", "op", "grid",
                    "expected_track_id", "device_name", "preset_name", "track_type", "src_track_type", "dst_track_type"}
         nullable = {"groove_index", "root_note", "scale_name", "record_length",
-                    "rack_index", "chain_index", "chain_device_index", "in_note", "out_note",
+                    "rack_index", "chain_index", "chain_device_index", "chain_path", "in_note", "out_note",
                     "choke_group", "preset_index", "preset_name", "editor_open"}
         if ctype == "rack_variation":
             nullable.add("index")
@@ -2889,7 +2886,13 @@ class AbletonMCP(ControlSurface):
             type(params.get("mode")) is not int or params.get("mode") not in (0, 1, 2)
         ):
             raise ValueError("Simpler mode must be 0, 1 or 2")
-        if ctype in ("get_device_parameters", "set_simpler_playback_mode", "replace_simpler_sample") and (
+        if ctype in ("get_device_parameters", "set_chain_device_parameter", "get_rack_chains"):
+            path = self._chain_address(
+                params.get("chain_index"), params.get("chain_device_index"), params.get("chain_path")
+            )
+            if ctype == "set_chain_device_parameter" and not path:
+                raise ValueError("Provide chain_index and chain_device_index, or chain_path")
+        if ctype in ("set_simpler_playback_mode", "replace_simpler_sample") and (
             (params.get("chain_index") is None) != (params.get("chain_device_index") is None)
         ):
             raise ValueError("Pass both chain_index and chain_device_index to target a chain device")
@@ -3894,38 +3897,73 @@ class AbletonMCP(ControlSurface):
         return {"signature": f"{numerator}/{denominator}"}
 
     # ── additional commands ──
-    def _get_rack_chains(self, track_index, device_index, track_type="track"):
+    @staticmethod
+    def _chain_address(chain_index, chain_device_index, chain_path):
+        """Normalize both ways to address a chain device to [chain, device, chain, device, ...]."""
+        if (chain_index is None) != (chain_device_index is None):
+            raise ValueError("Pass both chain_index and chain_device_index to target a chain device")
+        if chain_path is None:
+            return [] if chain_index is None else [chain_index, chain_device_index]
+        if chain_index is not None:
+            raise ValueError("Pass either chain_index + chain_device_index or chain_path, not both")
+        if (not isinstance(chain_path, (list, tuple)) or not chain_path or len(chain_path) % 2
+                or any(type(i) is not int or i < 0 for i in chain_path)):
+            raise ValueError(
+                "chain_path must alternate nonnegative chain and device indices: "
+                "[chain, device, chain, device, ...]")
+        return list(chain_path)
+
+    def _get_device_at_path(self, track_index, device_index, path, track_type="track"):
+        """Follow [chain, device, ...] from a track's device into any depth of nested racks."""
         device = self._get_device(track_index, device_index, track_type)
+        for i in range(0, len(path), 2):
+            chain_index, chain_device_index = path[i:i + 2]
+            if type(chain_index) is not int or type(chain_device_index) is not int:
+                raise ValueError("chain_index and chain_device_index must be integers")
+            where = f" at chain_path {path[:i + 2]}" if len(path) > 2 else ""
+            if not getattr(device, "can_have_chains", False):
+                raise ValueError(f"'{device.name}' is not a rack{where}")
+            chains = device.chains
+            if not 0 <= chain_index < len(chains):
+                raise IndexError("Chain index out of range" + where)
+            devices = chains[chain_index].devices
+            if not 0 <= chain_device_index < len(devices):
+                raise IndexError("Chain device index out of range" + where)
+            device = devices[chain_device_index]
+        return device
+
+    def _get_rack_chains(self, track_index, device_index, track_type="track", chain_path=None):
+        path = self._chain_address(None, None, chain_path)
+        device = self._get_device_at_path(track_index, device_index, path, track_type)
         if not getattr(device, "can_have_chains", False):
             raise Exception(f"'{device.name}' is not a rack")
         chains = []
         for ci, chain in enumerate(device.chains):
-            chains.append({"index": ci, "name": chain.name,
-                           "devices": [{"index": di, "name": d.name}
-                                       for di, d in enumerate(chain.devices)]})
-        return {"rack": device.name, "chains": chains}
+            devices = []
+            for di, d in enumerate(chain.devices):
+                entry = {"index": di, "name": d.name}
+                if getattr(d, "can_have_chains", False):
+                    entry["is_rack"] = True
+                devices.append(entry)
+            chains.append({"index": ci, "name": chain.name, "devices": devices})
+        result = {"rack": device.name, "chains": chains}
+        if path:
+            result["chain_path"] = path
+        return result
 
     def _get_chain_device(self, track_index, device_index, chain_index, chain_device_index,
                           track_type="track"):
-        if type(chain_index) is not int or type(chain_device_index) is not int:
-            raise ValueError("chain_index and chain_device_index must be integers")
-        rack = self._get_device(track_index, device_index, track_type)
-        if not getattr(rack, "can_have_chains", False):
-            raise ValueError(f"'{rack.name}' is not a rack")
-        chains = rack.chains
-        if not 0 <= chain_index < len(chains):
-            raise IndexError("Chain index out of range")
-        devices = chains[chain_index].devices
-        if not 0 <= chain_device_index < len(devices):
-            raise IndexError("Chain device index out of range")
-        return devices[chain_device_index]
+        return self._get_device_at_path(
+            track_index, device_index, [chain_index, chain_device_index], track_type)
 
     def _set_chain_device_parameter(self, track_index, device_index, chain_index,
-                                    chain_device_index, parameter, value, track_type="track"):
+                                    chain_device_index, parameter, value, track_type="track",
+                                    chain_path=None):
         try:
-            device = self._get_chain_device(
-                track_index, device_index, chain_index, chain_device_index, track_type
-            )
+            path = self._chain_address(chain_index, chain_device_index, chain_path)
+            if not path:
+                raise ValueError("Provide chain_index and chain_device_index, or chain_path")
+            device = self._get_device_at_path(track_index, device_index, path, track_type)
         except Exception as exc:
             raise CommandFailure(str(exc), {"may_have_applied": False})
         return self._apply_device_parameter(device, parameter, value)
