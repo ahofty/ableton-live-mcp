@@ -1023,6 +1023,7 @@ class AbletonMCP(ControlSurface):
         "clip_op": lambda s, p: s._clip_op(s._req(p, "track_index"), s._req(p, "clip_index"), s._req(p, "op"), p.get("params")),
         "set_clip_signature": lambda s, p: s._set_clip_signature(s._req(p, "track_index"), s._req(p, "clip_index"), s._req(p, "numerator"), s._req(p, "denominator")),
         "set_chain_device_parameter": lambda s, p: s._set_chain_device_parameter(s._req(p, "track_index"), s._req(p, "device_index"), p.get("chain_index"), p.get("chain_device_index"), s._req(p, "parameter"), s._req(p, "value"), track_type=p.get("track_type", "track"), chain_path=p.get("chain_path")),
+        "set_rack_chain": lambda s, p: s._set_rack_chain(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "chain_index"), {k: p[k] for k in ("volume", "mute", "solo") if k in p}, p.get("track_type", "track"), p.get("chain_path")),
         "set_drum_pad": lambda s, p: s._set_drum_pad(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "note"), {k: p[k] for k in ("mute", "solo", "name") if k in p}),
         "rack_variation": lambda s, p: s._rack_variation(s._req(p, "track_index"), s._req(p, "device_index"), s._req(p, "action"), p.get("index")),
         "set_crossfader": lambda s, p: s._set_crossfader(s._req(p, "value")),
@@ -1326,7 +1327,7 @@ class AbletonMCP(ControlSurface):
             "capabilities": ["batch_preflight", "confirmed_transport", "confirmed_locator",
                              "automation_v2", "automation_readback", "chain_display_values", "operation_receipts", "stable_track_guards", "bulk_session_notes",
                              "bounded_batch_undo", "recording_sample_bounds", "write_midi_clip",
-                             "chain_device_parameters", "unified_device_targets", "unified_chain_targets", "nested_chain_paths"],
+                             "chain_device_parameters", "unified_device_targets", "unified_chain_targets", "nested_chain_paths", "rack_chain_mixer"],
         }
         sample_track = self._song.tracks[0] if self._song.tracks else getattr(self._song, "master_track", None)
         if callable(getattr(sample_track, "insert_device", None)):
@@ -3945,7 +3946,8 @@ class AbletonMCP(ControlSurface):
                 if getattr(d, "can_have_chains", False):
                     entry["is_rack"] = True
                 devices.append(entry)
-            chains.append({"index": ci, "name": chain.name, "devices": devices})
+            chains.append(dict({"index": ci, "name": chain.name, "devices": devices},
+                               **self._chain_mixer_state(chain)))
         result = {"rack": device.name, "chains": chains}
         if path:
             result["chain_path"] = path
@@ -3967,6 +3969,55 @@ class AbletonMCP(ControlSurface):
         except Exception as exc:
             raise CommandFailure(str(exc), {"may_have_applied": False})
         return self._apply_device_parameter(device, parameter, value)
+
+    @staticmethod
+    def _chain_volume(chain):
+        """Chains without audio output (MIDI Effect Racks) have no volume."""
+        return getattr(getattr(chain, "mixer_device", None), "volume", None)
+
+    def _chain_mixer_state(self, chain):
+        state = {key: bool(getattr(chain, key)) for key in ("mute", "solo") if hasattr(chain, key)}
+        volume = self._chain_volume(chain)
+        if volume is not None:
+            state.update(volume=volume.value, volume_display=volume.str_for_value(volume.value))
+        return state
+
+    def _set_rack_chain(self, track_index, device_index, chain_index, changes,
+                        track_type="track", chain_path=None):
+        warning = None
+        try:
+            if not changes:
+                raise ValueError("Provide volume, mute, or solo")
+            path = self._chain_address(None, None, chain_path)
+            rack = self._get_device_at_path(track_index, device_index, path, track_type)
+            if not getattr(rack, "can_have_chains", False):
+                raise ValueError(f"'{rack.name}' is not a rack")
+            if type(chain_index) is not int or not 0 <= chain_index < len(rack.chains):
+                raise IndexError("Chain index out of range")
+            chain = rack.chains[chain_index]
+            for key in ("mute", "solo"):
+                if key in changes and type(changes[key]) is not bool:
+                    raise ValueError(key + " must be a boolean")
+            if "volume" in changes:
+                volume = self._chain_volume(chain)
+                if volume is None or not volume.is_enabled:
+                    raise ValueError(f"Chain '{chain.name}' has no adjustable volume")
+                native, warning = _parameter_value(volume, changes["volume"])
+        except CommandFailure:
+            raise
+        except Exception as exc:
+            raise CommandFailure(str(exc), {"may_have_applied": False})
+        # Everything is validated above, so a bad value cannot leave a partial edit.
+        if "volume" in changes:
+            volume.value = native
+        for key in ("mute", "solo"):
+            if key in changes:
+                setattr(chain, key, changes[key])
+        result = dict({"rack": rack.name, "chain_index": chain_index, "name": chain.name},
+                      **self._chain_mixer_state(chain))
+        if warning:
+            result["warning"] = warning
+        return result
 
     def _get_drum_pads(self, track_index, device_index):
         device = self._get_device(track_index, device_index)

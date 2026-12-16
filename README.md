@@ -11,7 +11,7 @@
 **Website and installation guide: [abletonmcp.com](https://abletonmcp.com)**
 
 Control Ableton Live from an AI assistant. This is a Model Context Protocol (MCP)
-server that gives Claude, Cursor, Codex, or any MCP client 73 consolidated, typed
+server that gives Claude, Cursor, Codex, or any MCP client 74 consolidated, typed
 tools for building tracks, editing MIDI, loading instruments and effects, mixing,
 listening/measuring audio, and mastering inside a running Ableton Live set, plus
 offline tools that read and diff saved `.als`/`.adg` project files with Live closed.
@@ -161,7 +161,7 @@ restarting Live keeps the bridge's snapshot format matched to the server.
 
 ## Focusing the toolset
 
-The server registers 73 consolidated tools across 11 domain groups (all enabled by
+The server registers 74 consolidated tools across 11 domain groups (all enabled by
 default). Set `ABLETON_TOOLSETS` to load only the groups you need, for example
 `ABLETON_TOOLSETS=session,tracks,clips,devices,audio,analysis`. Groups (each may span several modules): `session`, `tracks`, `clips`, `devices`,
 `browser`, `arrangement`, `generators`, `audio`, `analysis`, `offline`, `recipes`.
@@ -297,7 +297,7 @@ saved `.als` projects.
 
 ### How is this different from other Ableton MCP servers?
 
-This server exposes 73 specific, validated tools rather than an arbitrary-code
+This server exposes 74 specific, validated tools rather than an arbitrary-code
 execution tool. It includes destructive/read-only hints, workflow prompts, built-in
 music generators, AI Ears audio analysis/spectrograms, mixing tools, and offline
 `.als`/`.adg` inspection. The Remote Script and MCP package are versioned and tested

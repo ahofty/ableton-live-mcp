@@ -13,6 +13,7 @@ from ._util import (
     DeviceIndex,
     DeviceParameter,
     DeviceParameterValue,
+    OptionalToggleState,
     ToggleState,
     TrackIndex,
     TrackType,
@@ -356,7 +357,8 @@ def get_rack_info(
     `track_type` ('track', 'return' or 'master') selects where the rack lives;
     `track_index` is ignored for 'master'. Drum pads are only read on regular tracks.
     Devices marked `is_rack` contain further chains: pass `chain_path=[chain, device]`
-    to list that nested rack, and extend the path by two indices per level."""
+    to list that nested rack, and extend the path by two indices per level.
+    Each chain also reports `mute`, `solo` and volume; change them with set_rack_chain."""
     _check_chain_target(None, None, chain_path)
     conn = get_ableton_connection()
     payload = {"track_index": track_index, "device_index": device_index}
@@ -377,6 +379,51 @@ def get_rack_info(
     chains = conn.send_command("get_rack_chains", payload)
     pads = conn.send_command("get_drum_pads", payload)
     return {**chains, "pads": pads.get("pads", [])}
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False, idempotentHint=True))
+def set_rack_chain(
+    track_index: TrackIndex,
+    device_index: DeviceIndex,
+    chain_index: Annotated[int, Field(ge=0, description="Chain index from get_rack_info.")],
+    volume: Annotated[
+        float | str | None,
+        Field(
+            description=(
+                "Chain volume: native 0.0-1.0 (0.85 = 0 dB, as on track faders) "
+                "or display text such as '-6 dB'."
+            )
+        ),
+    ] = None,
+    mute: OptionalToggleState = None,
+    solo: OptionalToggleState = None,
+    track_type: TrackType = "track",
+    chain_path: ChainPath = None,
+) -> dict:
+    """Set the volume, mute, and/or solo of one rack chain, and return its new state.
+
+    All values are checked before any is applied. Read current values with
+    get_rack_info. For a rack nested inside another, `chain_path` leads to that
+    rack and `chain_index` picks the chain in it. Soloing a chain does not clear
+    solo on its siblings. `track_index` is ignored when `track_type='master'`."""
+    _check_chain_target(None, None, chain_path)
+    if volume is None and mute is None and solo is None:
+        raise ValueError("Provide volume, mute, or solo")
+    conn = get_ableton_connection()
+    conn.require_capability("rack_chain_mixer")
+    return conn.send_command(
+        "set_rack_chain",
+        params(
+            track_index=track_index,
+            device_index=device_index,
+            chain_index=chain_index,
+            volume=volume,
+            mute=mute,
+            solo=solo,
+            track_type=track_type if track_type != "track" else None,
+            chain_path=chain_path,
+        ),
+    )
 
 
 @mcp.tool(annotations=ToolAnnotations(destructiveHint=False))

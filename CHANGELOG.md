@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Rack chain volume, mute and solo.** `get_rack_info` reports them per chain and the new
+  `set_rack_chain` changes them, on racks nested at any depth. New handshake capability
+  `rack_chain_mixer`.
 - **Devices in racks nested at any depth.** `get_device_parameters`, `set_device_parameter`
   and `get_rack_info` accept `chain_path=[chain, device, chain, device, ...]` as an
   alternative to `chain_index` + `chain_device_index`, which reach one level. `get_rack_info`

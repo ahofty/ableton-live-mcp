@@ -2130,3 +2130,64 @@ def test_chain_path_requires_a_bridge_that_supports_it(monkeypatch):
         with pytest.raises(AbletonCommandError, match="nested_chain_paths"):
             call()
     assert sent == []
+
+
+@pytest.fixture
+def mixable_rack(three_level_rack):
+    """The innermost rack gets two chains with a fader; 0.0-1.0 maps linearly to -60..0 dB."""
+
+    def chain(name):
+        volume = SimpleNamespace(
+            name="Chain Volume", value=1.0, min=0.0, max=1.0, is_quantized=False, is_enabled=True
+        )
+        volume.str_for_value = lambda v: f"{60 * v - 60:.1f} dB"
+        mixer = SimpleNamespace(volume=volume)
+        return SimpleNamespace(name=name, devices=[], mute=False, solo=False, mixer_device=mixer)
+
+    three_level_rack.inner.chains = [chain("Dry"), chain("Wet")]
+    return three_level_rack.inner.chains
+
+
+def test_rack_chain_volume_mute_and_solo_in_a_nested_rack(
+    mixable_rack, bridge_connection, monkeypatch
+):
+    from ableton_live_mcp.tools import devices as device_tools
+
+    monkeypatch.setattr(device_tools, "get_ableton_connection", lambda: bridge_connection)
+    path = [1, 1, 0, 0]
+    dry, wet = mixable_rack
+    done = device_tools.set_rack_chain(0, 0, 1, volume="-6 dB", mute=True, chain_path=path)
+    assert done["name"] == "Wet" and done["mute"] is True and done["volume_display"] == "-6.0 dB"
+    assert wet.mixer_device.volume.value == pytest.approx(0.9, abs=0.002)
+    assert (dry.mixer_device.volume.value, dry.mute, dry.solo) == (1.0, False, False)
+    device_tools.set_rack_chain(0, 0, 1, mute=False, solo=True, chain_path=path)
+    read = device_tools.get_rack_info(0, 0, chain_path=path)["chains"]
+    assert [(c["mute"], c["solo"], c["volume_display"]) for c in read] == [
+        (False, False, "0.0 dB"),
+        (False, True, "-6.0 dB"),
+    ]
+    with pytest.raises(ValueError, match="volume, mute, or solo"):
+        device_tools.set_rack_chain(0, 0, 1)
+
+
+@pytest.mark.parametrize(
+    "changes", [{"volume": "loud"}, {"volume": 0.5, "solo": 1}, {"chain_index": 2}, {}]
+)
+def test_rejected_rack_chain_edit_is_not_partial(bridge, mixable_rack, changes):
+    params = {"track_index": 0, "device_index": 0, "chain_index": 0, "chain_path": [1, 1, 0, 0]}
+    if changes:
+        params["mute"] = True
+    reply = bridge.dispatch({"type": "set_rack_chain", "params": {**params, **changes}})
+    assert reply["status"] == "error" and reply["details"]["may_have_applied"] is False
+    for chain in mixable_rack:
+        assert (chain.mixer_device.volume.value, chain.mute, chain.solo) == (1.0, False, False)
+
+
+def test_chain_without_a_fader_keeps_mute_and_reports_no_volume(bridge, mixable_rack):
+    """Chains of a MIDI Effect Rack have no audio output."""
+    del mixable_rack[0].mixer_device
+    params = {"track_index": 0, "device_index": 0, "chain_index": 0, "chain_path": [1, 1, 0, 0]}
+    send = lambda **kw: bridge.dispatch({"type": "set_rack_chain", "params": {**params, **kw}})  # noqa: E731
+    muted = send(mute=True)["result"]
+    assert muted["mute"] is True and "volume" not in muted
+    assert "no adjustable volume" in send(volume=0.5)["message"]
