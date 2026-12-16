@@ -5,7 +5,8 @@ Fork `ahofty/ableton-live-mcp` de [wstierhout/ableton-live-mcp](https://github.c
 
 ## Estado em 2026-12-16
 
-**Nada foi publicado no projeto deles: nenhuma issue, nenhum PR.** O código está pronto e testado no Live 12.3.8.
+**Issues abertas, com o ok do Alexandre:** [#20](https://github.com/wstierhout/ableton-live-mcp/issues/20) (item a), [#21](https://github.com/wstierhout/ableton-live-mcp/issues/21) (b) e [#22](https://github.com/wstierhout/ableton-live-mcp/issues/22) (c). **Nenhum PR ainda:**
+esperar a resposta do mantenedor. O código está pronto e testado no Live 12.3.8. O `local/integration` não foi enviado ao fork.
 
 | Item | Branch | Base | Testes sem Live | No Live |
 |---|---|---|---|---|
@@ -52,7 +53,7 @@ uvx mcp-server-ableton-live@2.0.1 install --replace   # volta à 2.0.1; reinicia
 
 O `install` deixa um `.bak` ao lado do script a cada troca.
 
-## Textos das issues (aguardando o ok do Alexandre)
+## Textos das issues (publicados em 2026-12-16)
 
 ### Issue A
 
