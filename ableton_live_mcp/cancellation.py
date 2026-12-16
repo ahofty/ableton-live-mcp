@@ -9,6 +9,7 @@ _local = threading.local()
 READ_COMMANDS = frozenset(
     {
         "get_operation_status",
+        "find_clips",
         "get_session_notes",
         "get_session_info",
         "get_track_info",

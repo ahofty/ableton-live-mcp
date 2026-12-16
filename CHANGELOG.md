@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`find_clips`**: find Session clips by name across all tracks in one call, instead of
+  one `get_track_info` per track. The scan is split over Live ticks. New handshake
+  capability `find_clips`.
+
 ## 2.0.1 — 2026-11-30
 
 ### Fixed

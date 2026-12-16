@@ -76,6 +76,29 @@ def get_clip_info(track_index: TrackIndex, clip_index: ClipIndex) -> dict:
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
+def find_clips(
+    query: Annotated[
+        str,
+        Field(min_length=1, description="Case-insensitive text to find anywhere in a clip name."),
+    ],
+    limit: Annotated[
+        int, Field(ge=1, le=1000, description="Maximum clips to return (1-1000).")
+    ] = 200,
+) -> dict:
+    """Find Session clips by name across all regular tracks, in one call.
+
+    Each match has `track_index`, `track_name`, `clip_index`, `scene_number`,
+    `scene_name`, `name`, `is_midi_clip` and `length` in beats. Pass the zero-based
+    `clip_index` to other tools; `scene_number` is the same row counted from 1, as
+    Live displays it. `match_count` counts every match, even when `truncated` by `limit`.
+    `partial` means the scan stopped early (time budget, or tracks/scenes changed):
+    repeat the search. Arrangement clips are not searched."""
+    conn = get_ableton_connection()
+    conn.require_capability("find_clips")
+    return conn.send_command("find_clips", {"query": query, "limit": limit})
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
 def get_clip_notes(track_index: TrackIndex, clip_index: ClipIndex) -> dict:
     """Return every raw MIDI note dict in a Session clip (up to 32,000; larger clips fail).
 

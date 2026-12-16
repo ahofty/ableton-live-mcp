@@ -1051,6 +1051,7 @@ class AbletonMCP(ControlSurface):
     _READONLY_COMMANDS = {
         "get_recording_bounds": lambda s, p: s._get_recording_bounds(s._req(p, "track_index"), s._req(p, "source_path"), s._req(p, "start"), s._req(p, "end"), s._req(p, "recording_track_id")),
         "get_session_notes": lambda s, p: s._get_session_notes(),
+        "find_clips": lambda s, p: s._find_clips(s._req(p, "query"), p.get("limit", 200)),
         "get_operation_status": lambda s, p: s._get_operation_status(s._req(p, "operation_id")),
         "get_session_info": lambda s, p: s._get_session_info(),
         "get_track_info": lambda s, p: s._get_track_info(s._req(p, "track_index"), p.get("include_empty_slots", False)),
@@ -1325,7 +1326,7 @@ class AbletonMCP(ControlSurface):
             "capabilities": ["batch_preflight", "confirmed_transport", "confirmed_locator",
                              "automation_v2", "automation_readback", "chain_display_values", "operation_receipts", "stable_track_guards", "bulk_session_notes",
                              "bounded_batch_undo", "recording_sample_bounds", "write_midi_clip",
-                             "chain_device_parameters", "unified_device_targets"],
+                             "chain_device_parameters", "unified_device_targets", "find_clips"],
         }
         sample_track = self._song.tracks[0] if self._song.tracks else getattr(self._song, "master_track", None)
         if callable(getattr(sample_track, "insert_device", None)):
@@ -2721,7 +2722,7 @@ class AbletonMCP(ControlSurface):
     _BATCH_EXCLUDED = {"batch", "create_locator", "try_save_project", "get_recording_bounds", "undo", "redo",
                        "start_playback", "stop_playback", "set_current_song_time",
                        "continue_playing", "jump_by", "jump_to_cue", "jump_to_locator",
-                       "search_browser", "get_session_notes"}
+                       "search_browser", "get_session_notes", "find_clips"}
 
     @classmethod
     def _validate_batch_values(cls, params, ctype=None):
@@ -3589,6 +3590,69 @@ class AbletonMCP(ControlSurface):
                         reasons.add("scan_budget")
                     if not active or reasons.intersection(("scan_budget", "data_limit")):
                         finish(result=report())
+                    else:
+                        self._schedule_main(tick, on_disconnect=on_disconnect)
+                except Exception as exc:
+                    finish(error=exc)
+            self._schedule_main(tick, on_disconnect=on_disconnect)
+        return _Deferred(start)
+
+    def _find_clips(self, query, limit):
+        """Match Session clip names over multiple ticks, so large sets do not stall Live."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query must be a non-empty string")
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer in 1..1000")
+        needle = query.casefold()
+        tracks = tuple(self._song.tracks)
+        scenes = tuple(self._song.scenes)
+        track_ids = self._snapshot_track_ids(tracks)
+        slots = ((ti, track, si, slot) for ti, track in enumerate(tracks)
+                 for si, slot in enumerate(track.clip_slots))
+        clips = []
+        state = {"matches": 0, "slots": 0}
+
+        def start(finish):
+            deadline = time.monotonic() + self._SCAN_TOTAL_SECONDS
+
+            def on_disconnect():
+                finish(error=ConnectionError("AbletonMCP disconnected"))
+
+            def done(limit_reason=None):
+                result = {"query": query, "clips": clips, "match_count": state["matches"],
+                          "truncated": state["matches"] > len(clips),
+                          "slots_scanned": state["slots"], "partial": limit_reason is not None}
+                if limit_reason:
+                    result["limit_reason"] = limit_reason
+                finish(result=result)
+
+            def tick():
+                tick_end = time.monotonic() + self._SCAN_TICK_SECONDS
+                try:
+                    # Indices already collected would point at other clips.
+                    if (self._snapshot_track_ids(tuple(self._song.tracks)) != track_ids
+                            or len(self._song.scenes) != len(scenes)):
+                        done("session_changed")
+                        return
+                    for ti, track, si, slot in slots:
+                        state["slots"] += 1
+                        if slot.has_clip:
+                            clip = slot.clip
+                            if needle in clip.name.casefold():
+                                state["matches"] += 1
+                                if len(clips) < limit:
+                                    clips.append({
+                                        "track_index": ti, "track_name": track.name,
+                                        "clip_index": si, "scene_number": si + 1,
+                                        "scene_name": scenes[si].name, "name": clip.name,
+                                        "is_midi_clip": clip.is_midi_clip, "length": clip.length})
+                        if time.monotonic() >= tick_end:
+                            break
+                    else:
+                        done()
+                        return
+                    if time.monotonic() >= deadline:
+                        done("scan_budget")
                     else:
                         self._schedule_main(tick, on_disconnect=on_disconnect)
                 except Exception as exc:
